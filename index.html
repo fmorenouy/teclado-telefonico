@@ -32,8 +32,8 @@ button{font:inherit;cursor:pointer;border:0;-webkit-tap-highlight-color:transpar
 display:grid;align-content:center;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .key b{font-size:26px;line-height:1}.key small{font-size:13px;line-height:1.2;letter-spacing:.06em}
 .key.on{transform:translateY(5px);background:#ffe3df;box-shadow:0 1px 0 #c9aeaa,0 3px 0 2px #6e0a14}
-.fn{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:22px 0 8px 54px}
-.fn button{min-height:44px;border-radius:22px;background:#4a0a11;color:#fff;font-weight:700}
+.fn{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr);gap:8px;margin:22px 0 8px 54px}
+.fn button{min-height:44px;padding:0 4px;font-size:15px;white-space:nowrap;border-radius:22px;background:#4a0a11;color:#fff;font-weight:700}
 .fn button:disabled{color:#c98f92;cursor:default}
 .vol{grid-column:1/-1;display:flex;align-items:center;gap:12px;color:#fff;min-height:44px}
 input{flex:1;height:44px;margin:0;accent-color:#fff}
@@ -55,7 +55,7 @@ input{flex:1;height:44px;margin:0;accent-color:#fff}
 <section aria-label="Teclado">
 <div class="lcd"><output id="num" aria-label="Número marcado"></output><div id="info">Pulsa una tecla</div></div>
 <div class="pad" id="pad"></div>
-<div class="fn"><button id="redial">Remarcar</button><button id="del">Borrar</button>
+<div class="fn"><button id="redial">Remarcar</button><button id="del" title="Borra la última cifra (Retroceso)">Borrar</button><button id="clear" title="Borra el número entero (Esc)">Borrar todo</button>
 <label class="vol" for="vol">Volumen<input id="vol" type="range" min="0" max="100" value="50"></label></div>
 </section>
 </main>
@@ -110,7 +110,7 @@ function light(k){
 }
 function show(){
   $('num').textContent=number.slice(-15);
-  $('del').disabled=$('redial').disabled=!number;
+  $('del').disabled=$('clear').disabled=$('redial').disabled=!number;
   if(!number)$('info').textContent='Pulsa una tecla';
 }
 function halt(){                          // corta la remarcación en curso
@@ -140,6 +140,7 @@ async function redial(){
   });
 }
 function erase(){halt();light(null);number=number.slice(0,-1);show()}
+function clearAll(){halt();light(null);number='';show()}
 
 document.querySelectorAll('.key').forEach(b=>{
   const k=b.dataset.k;
@@ -155,10 +156,11 @@ addEventListener('keydown',e=>{
   const k=own||(KEYS.includes(e.key)?e.key:null);
   if(k){e.preventDefault();if(!e.repeat){held[e.code]=k;press(k)}}
   else if(e.key==='Backspace'){e.preventDefault();erase()}
+  else if(e.key==='Escape'||e.key==='Delete'){e.preventDefault();clearAll()}
 });
 addEventListener('keyup',e=>{const k=held[e.code];if(k){e.preventDefault();delete held[e.code];release(k)}});
 addEventListener('blur',()=>{if(cur)release(cur.k)});
-$('redial').onclick=redial; $('del').onclick=erase;
+$('redial').onclick=redial; $('del').onclick=erase; $('clear').onclick=clearAll;
 $('vol').oninput=()=>{if(master)master.gain.setTargetAtTime(level(),ctx.currentTime,.01);try{localStorage.setItem('vol',$('vol').value)}catch{}};
 try{const v=localStorage.getItem('vol');if(v!==null)$('vol').value=v}catch{}
 
