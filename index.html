@@ -36,7 +36,10 @@ display:grid;align-content:center;touch-action:none;user-select:none;-webkit-use
 .fn button{min-height:44px;padding:0 4px;font-size:15px;white-space:nowrap;border-radius:22px;background:#4a0a11;color:#fff;font-weight:700}
 .fn button:disabled{color:#c98f92;cursor:default}
 .vol{grid-column:1/-1;display:flex;align-items:center;gap:12px;color:#fff;min-height:44px}
-input{flex:1;height:44px;margin:0;accent-color:#fff}
+input{accent-color:#fff;margin:0}
+#vol{flex:1;height:44px}#vol:disabled{opacity:.4}
+.call{grid-column:1/-1;display:flex;align-items:center;gap:12px;color:#fff;min-height:44px;margin-top:8px;cursor:pointer;line-height:1.25}
+.call input{width:24px;height:24px;flex:none}.call small{display:block;font-size:14px;color:#ffd3cf}
 @media(max-width:600px){.phone{grid-template-columns:minmax(0,1fr);padding:20px 16px 26px;box-shadow:inset 0 2px 0 var(--lit),inset 0 -8px 0 var(--deep),0 14px 0 var(--shade)}.hand{display:none}.fn{margin-left:0}.pad{gap:12px 8px}}
 </style>
 </head>
@@ -56,6 +59,7 @@ input{flex:1;height:44px;margin:0;accent-color:#fff}
 <div class="lcd"><output id="num" aria-label="Número marcado"></output><div id="info">Pulsa una tecla</div></div>
 <div class="pad" id="pad"></div>
 <div class="fn"><button id="redial">Remarcar</button><button id="del" title="Borra la última cifra (Retroceso)">Borrar</button><button id="clear" title="Borra el número entero (Esc)">Borrar todo</button>
+<label class="call" for="call"><input id="call" type="checkbox"><span>Modo llamada<small>Tonos más largos y al máximo nivel</small></span></label>
 <label class="vol" for="vol">Volumen<input id="vol" type="range" min="0" max="100" value="50"></label></div>
 </section>
 </main>
@@ -66,7 +70,11 @@ const ROWS=[697,770,852,941], COLS=[1209,1336,1477];
 const KEYS=['1','2','3','4','5','6','7','8','9','*','0','#'];
 const LETTERS={2:'ABC',3:'DEF',4:'GHI',5:'JKL',6:'MNO',7:'PQRS',8:'TUV',9:'WXYZ'};
 const NAMES={'*':'asterisco','#':'almohadilla'};
-const MIN=.1, GAP=.1, MAX=24;            // segundos por tono y pausa; cifras
+const MAX=24;                            // cifras
+// Segundos: duración mínima, pausa al remarcar y silencio mínimo entre teclas. lo/hi: nivel de cada grupo.
+const NORMAL={min:.1,gap:.1,rest:.05,lo:.397,hi:.5};   // grupo alto 2 dB por encima, como en un teléfono
+const CALL={min:.25,gap:.15,rest:.1,lo:.56,hi:.397};   // grupo bajo 3 dB por encima: los altavoces pequeños lo atenúan
+let mode=NORMAL;
 const $=id=>document.getElementById(id);
 const pair=k=>{const i=KEYS.indexOf(k);return[ROWS[i/3|0],COLS[i%3]]};
 
@@ -74,25 +82,27 @@ $('pad').innerHTML='<span></span>'+COLS.map(f=>`<span class="f" data-f="${f}">${
   ROWS.map((f,r)=>`<span class="f" data-f="${f}">${f}</span>`+KEYS.slice(r*3,r*3+3).map(k=>
     `<button class="key" data-k="${k}" aria-label="${NAMES[k]||k}"><b>${k}</b><small>${LETTERS[k]||''}</small></button>`).join('')).join('');
 
-// Dos senos puros; el grupo alto va 2 dB por encima, como en un teléfono real.
+// Dos senos puros sumados.
 function tone(ctx,out,k,at){
   const env=ctx.createGain(); env.connect(out);
   env.gain.setValueAtTime(0,at); env.gain.linearRampToValueAtTime(1,at+.004);
   const osc=pair(k).map((f,i)=>{
     const o=ctx.createOscillator(), g=ctx.createGain();
-    o.frequency.value=f; g.gain.value=i?.5:.397;
+    o.frequency.value=f; g.gain.value=i?mode.hi:mode.lo;
     o.connect(g).connect(env); o.start(at); return o;
   });
-  return{at,stop(t){
-    t=Math.max(t,at+.005);
+  return{at,end:Infinity,cut(now){       // silencio inmediato, aunque aún no haya empezado
+    if(now<at){env.disconnect();osc.forEach(o=>o.stop(now))}else if(now<this.end)this.stop(now);
+  },stop(t){
+    t=Math.max(t,at+.005); this.end=t;
     env.gain.cancelScheduledValues(t);
     env.gain.setValueAtTime(1,t); env.gain.linearRampToValueAtTime(0,t+.005);
     osc.forEach(o=>o.stop(t+.01));
   }};
 }
 
-let ctx,master,number='',cur=null,timers=[],queue=[];
-const level=()=>($('vol').value/100)**2;
+let ctx,master,number='',cur=null,timers=[],queue=[],dialing=false,free=0; // free: cuándo puede empezar otro tono
+const level=()=>mode===CALL?1:($('vol').value/100)**2;
 function audio(){
   if(!ctx){
     try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
@@ -113,33 +123,40 @@ function show(){
   $('del').disabled=$('clear').disabled=$('redial').disabled=!number;
   if(!number)$('info').textContent='Pulsa una tecla';
 }
-function halt(){                          // corta la remarcación en curso
-  timers.forEach(clearTimeout); timers=[];
-  queue.forEach(t=>{if(ctx.currentTime<t.end)t.stop(ctx.currentTime)}); queue=[];
+function halt(){                          // calla todo lo pendiente
+  timers.forEach(clearTimeout); timers=[]; dialing=false; free=0; cur=null;
+  queue.forEach(t=>t.cut(ctx.currentTime)); queue=[];
+}
+function finish(c){                       // respeta la duración mínima y reserva el silencio posterior
+  c.t.stop(Math.max(ctx.currentTime,c.t.at+c.min)); free=c.t.end+mode.rest;
 }
 function press(k){
-  halt(); if(cur)cur.t.stop(ctx.currentTime);
-  audio(); cur={k,t:tone(ctx,master,k,ctx.currentTime),live:ctx.state==='running'};
+  if(dialing)halt();
+  if(cur)finish(cur);
+  audio(); const now=ctx.currentTime, t=tone(ctx,master,k,Math.max(now,free));
+  cur={k,t,min:mode.min,live:ctx.state==='running'};
+  queue=queue.filter(q=>q.end>now); queue.push(t);
   number=(number+k).slice(-MAX); show(); light(k);
 }
 function release(k){
   if(!cur||cur.k!==k)return;
   const c=cur; cur=null;
-  if(c.live)c.t.stop(Math.max(ctx.currentTime,c.t.at+MIN));
-  else ctx.resume().then(()=>c.t.stop(ctx.currentTime+MIN)).catch(()=>{}); // primer toque en móvil
+  if(c.live)finish(c);
+  else ctx.resume().then(()=>{c.t.stop(ctx.currentTime+c.min);free=c.t.end+mode.rest}).catch(()=>{}); // primer toque en móvil
   timers.push(setTimeout(()=>{if(!cur)light(null)},90));
 }
 async function redial(){
   if(!number)return;
-  halt(); audio(); try{await ctx.resume()}catch{return}
-  halt(); const t0=ctx.currentTime+.05;
+  if(ctx)halt(); audio(); try{await ctx.resume()}catch{return}
+  halt(); dialing=true; const t0=ctx.currentTime+.05, m=mode;
   [...number].forEach((k,i)=>{
-    const at=t0+i*(MIN+GAP), t=tone(ctx,master,k,at);
-    t.stop(at+MIN); t.end=at+MIN; queue.push(t);
-    timers.push(setTimeout(()=>light(k),(at-t0+.05)*1e3),setTimeout(()=>light(null),(at-t0+.05+MIN)*1e3));
+    const at=t0+i*(m.min+m.gap), t=tone(ctx,master,k,at), ms=(at-t0+.05)*1e3;
+    t.stop(at+m.min); queue.push(t);
+    timers.push(setTimeout(()=>light(k),ms),setTimeout(()=>light(null),ms+m.min*1e3));
   });
+  timers.push(setTimeout(()=>{dialing=false},(number.length*(m.min+m.gap)+.05)*1e3));
 }
-function erase(){halt();light(null);number=number.slice(0,-1);show()}
+function erase(){if(dialing)halt();light(null);number=number.slice(0,-1);show()}
 function clearAll(){halt();light(null);number='';show()}
 
 document.querySelectorAll('.key').forEach(b=>{
@@ -162,6 +179,13 @@ addEventListener('keyup',e=>{const k=held[e.code];if(k){e.preventDefault();delet
 addEventListener('blur',()=>{if(cur)release(cur.k)});
 $('redial').onclick=redial; $('del').onclick=erase; $('clear').onclick=clearAll;
 $('vol').oninput=()=>{if(master)master.gain.setTargetAtTime(level(),ctx.currentTime,.01);try{localStorage.setItem('vol',$('vol').value)}catch{}};
+function setCall(on){
+  if(dialing)halt();
+  mode=on?CALL:NORMAL; $('call').checked=on; $('vol').disabled=on;
+  if(master)master.gain.setTargetAtTime(level(),ctx.currentTime,.01);
+}
+$('call').onchange=()=>{setCall($('call').checked);try{localStorage.setItem('call',mode===CALL?'1':'')}catch{}};
+try{if(localStorage.getItem('call'))setCall(true)}catch{}
 try{const v=localStorage.getItem('vol');if(v!==null)$('vol').value=v}catch{}
 
 const hot=window.claude?.hot;
